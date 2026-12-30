@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import requests
-from PIL import Image
+from PIL import Image, ImageOps
 from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
@@ -78,6 +79,8 @@ CREATIVITY_LEVELS = {
 }
 # num_predict -1 = sin límite de tokens de salida, evita que Ollama corte respuestas largas
 OLLAMA_OPTIONS = {"num_predict": -1, "num_ctx": 32768}
+# El tiempo de lectura de una imagen crece con sus píxeles; por encima de esto se reduce antes de enviarla
+MODEL_IMAGE_MAX_PIXELS = 1024 * 1024
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 
 
@@ -157,6 +160,31 @@ def _load_thumbnail(path, _mtime_ns, size):
         image = image.convert("RGBA")
     data = image.tobytes("raw", "RGBA")
     return QImage(data, image.width, image.height, image.width * 4, QImage.Format_RGBA8888).copy()
+
+
+def encode_image_for_model(path, max_pixels=MODEL_IMAGE_MAX_PIXELS):
+    """Imagen en base64, reducida a max_pixels y con la orientación EXIF ya aplicada."""
+    with open(path, "rb") as f:
+        data = f.read()
+    with Image.open(io.BytesIO(data)) as image:
+        pixels = image.width * image.height
+        rotated = image.getexif().get(0x0112, 1) != 1
+        if pixels > max_pixels or rotated:
+            image_format = image.format
+            image = ImageOps.exif_transpose(image)
+            has_alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
+            image = image.convert("RGBA" if has_alpha else "RGB")
+            if pixels > max_pixels:
+                scale = (max_pixels / pixels) ** 0.5
+                size = (max(1, int(image.width * scale)), max(1, int(image.height * scale)))
+                image = image.resize(size, Image.Resampling.LANCZOS)
+            buffer = io.BytesIO()
+            if has_alpha or image_format == "PNG":
+                image.save(buffer, "PNG")
+            else:
+                image.save(buffer, "JPEG", quality=92)
+            data = buffer.getvalue()
+    return base64.b64encode(data).decode("ascii")
 
 
 def local_files_from_event(event):
@@ -715,10 +743,9 @@ class OllamaWorker(QObject):
         try:
             images = []
             if self.image_paths:
-                self.status.emit(f"Codificando {len(self.image_paths)} imagen(es)...")
+                self.status.emit(f"Preparando {len(self.image_paths)} imagen(es)...")
             for image_path in self.image_paths:
-                with open(image_path, "rb") as f:
-                    images.append(base64.b64encode(f.read()).decode("ascii"))
+                images.append(encode_image_for_model(image_path))
             if self.stop_requested:
                 return
             text = self._run_cloud(images) if self.is_cloud else self._run_local(images)
