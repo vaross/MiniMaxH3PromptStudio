@@ -198,8 +198,8 @@ def build_minimax_prompt(general_text, clips, duration, creativity=DEFAULT_CREAT
         f"Generate exactly {len(clips)} complete, distinct and sequential prompts in English only, one per clip and in order, "
         "with high quality, clarity, completeness, and production-ready structure. "
         "Label them '--- Prompt 1 ---', '--- Prompt 2 ---' and so on. "
-        "From the second prompt onwards, begin the integrated multimodal description with "
-        "\"Continue seamlessly from the previous clip\". "
+        "From the second prompt onwards, write \"Continue seamlessly from the previous clip\" "
+        "immediately after [Shot 1]. "
         "Each prompt must follow the text of its own clip; the general context and the images apply to all of them. "
         "Clips may have different durations: fit the shots and timestamps of each prompt to the duration of its own clip. "
         "Keep characters, clothing, environment and lighting consistent across all prompts. "
@@ -1042,7 +1042,7 @@ class ModernApp(QMainWindow):
         left_layout.addLayout(model_row)
 
         self.minimax_model = ArrowComboBox()
-        self.minimax_model.addItems(["agente-minimax", "agente-Minimax-med", "agente-minimax-lite", "agente-minimax-cloud"])
+        self.minimax_model.addItems(["agente-minimax", "agente-Minimax-med", "agente-minimax-cloud"])
         left_layout.addWidget(self.minimax_model)
 
         self.btn_cloud_key = QPushButton("Clave de acceso a la nube")

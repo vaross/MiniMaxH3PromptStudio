@@ -10,7 +10,7 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
   - Nivel de creatividad: fiel al texto, equilibrada, creativa o muy creativa.
   - Carga de varias imágenes mediante explorador o arrastrando archivos a la zona de carga.
   - Eliminación individual o global de imágenes cargadas.
-  - Elección del modelo `agente-minimax`, `agente-Minimax-med` o `agente-minimax-lite`.
+  - Elección del modelo `agente-minimax`, `agente-Minimax-med` o `agente-minimax-cloud`.
   - Generación de un prompt optimizado para MiniMax H3.
   - Vista previa visual de las imágenes cargadas.
   - Botón para copiar todo el texto generado.
@@ -36,7 +36,6 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
 - Modelos descargados en Ollama:
   - `agente-minimax`
   - `agente-Minimax-med`
-  - `agente-minimax-lite`
   - `orcarouter/Qwen3.8-27B-Uncensored:latest`
   - `lukey03/qwen3.5-9b-abliterated-vision:latest`
 
