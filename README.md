@@ -8,7 +8,7 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
   - Entrada de texto libre.
   - Carga de varias imágenes mediante explorador o arrastrando archivos a la zona de carga.
   - Eliminación individual o global de imágenes cargadas.
-  - Elección del modelo `agent-minimax` o `agent-minimax-lite`.
+  - Elección del modelo `agente-minimax`, `agente-Minimax-med` o `agente-minimax-lite`.
   - Generación de un prompt optimizado para MiniMax H3.
   - Vista previa visual de las imágenes cargadas.
   - Botón para copiar todo el texto generado.
@@ -32,8 +32,9 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
 - Python 3.10 o superior.
 - Ollama ejecutándose localmente en `http://localhost:11434`.
 - Modelos descargados en Ollama:
-  - `agent-minimax`
-  - `agent-minimax-lite`
+  - `agente-minimax`
+  - `agente-Minimax-med`
+  - `agente-minimax-lite`
   - `orcarouter/Qwen3.8-27B-Uncensored:latest`
   - `lukey03/qwen3.5-9b-abliterated-vision:latest`
 
