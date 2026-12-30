@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -33,6 +34,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QButtonGroup,
     QSplitter,
 )
@@ -75,6 +78,23 @@ def save_json(path, data):
         os.replace(temp_path, path)
     except OSError:
         pass
+
+
+def get_cloud_key_path():
+    return get_app_data_dir() / "cloud_key.json"
+
+
+def load_cloud_key():
+    """Proxy Token de Modal como (id, secreto); las variables de entorno tienen prioridad."""
+    key, secret = os.getenv("MODAL_PROXY_KEY", ""), os.getenv("MODAL_PROXY_SECRET", "")
+    if key and secret:
+        return key, secret
+    try:
+        with open(get_cloud_key_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return str(data.get("key", "")), str(data.get("secret", ""))
+    except (OSError, ValueError, AttributeError):
+        return "", ""
 
 
 def get_minimax_history_path():
@@ -280,7 +300,7 @@ QPushButton#danger-button:hover {
     background: #ffe4e6;
 }
 
-QComboBox, QPlainTextEdit, QTextEdit {
+QComboBox, QPlainTextEdit, QTextEdit, QLineEdit {
     background: #FFFFFF;
     border: 1px solid #D9E3FF;
     border-radius: 12px;
@@ -396,6 +416,47 @@ class ArrowComboBox(QComboBox):
         painter.setPen(QPen(QColor("#4F46E5" if self.isEnabled() else "#94A3B8"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         x, y = self.width() - 18, self.height() // 2 + 2
         painter.drawPolyline([QPoint(x - 4, y - 4), QPoint(x, y), QPoint(x + 4, y - 4)])
+
+
+class CloudKeyDialog(QDialog):
+    """Pide el Proxy Token de Modal que protege el modelo en la nube."""
+
+    def __init__(self, key="", secret="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Clave de acceso a la nube")
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(8)
+        info = QLabel("Introduce el Proxy Token de Modal. Se guarda solo en este equipo.")
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        self.key_input = QLineEdit(key)
+        self.key_input.setPlaceholderText("wk-...")
+        self.secret_input = QLineEdit(secret)
+        self.secret_input.setPlaceholderText("ws-...")
+        self.secret_input.setEchoMode(QLineEdit.Password)
+        for text, field in (("ID del token (Modal-Key)", self.key_input), ("Secreto (Modal-Secret)", self.secret_input)):
+            field_label = QLabel(text)
+            field_label.setObjectName("field-label")
+            layout.addWidget(field_label)
+            layout.addWidget(field)
+        buttons = QDialogButtonBox()
+        self.save_button = buttons.addButton("Guardar", QDialogButtonBox.AcceptRole)
+        self.save_button.setObjectName("primary-button")
+        buttons.addButton("Cancelar", QDialogButtonBox.RejectRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        for field in (self.key_input, self.secret_input):
+            field.textChanged.connect(self._update_save_button)
+        self._update_save_button()
+
+    def values(self):
+        return self.key_input.text().strip(), self.secret_input.text().strip()
+
+    def _update_save_button(self):
+        self.save_button.setEnabled(all(self.values()))
 
 
 class ImagePreviewLabel(QLabel):
@@ -550,7 +611,7 @@ class OllamaWorker(QObject):
     chunk = Signal(str)
     status = Signal(str)
 
-    def __init__(self, model_name, prompt, image_paths, timeout, url, is_cloud):
+    def __init__(self, model_name, prompt, image_paths, timeout, url, is_cloud, cloud_key=("", "")):
         super().__init__()
         self.stop_requested = False
         self.model_name = model_name
@@ -559,6 +620,7 @@ class OllamaWorker(QObject):
         self.timeout = timeout
         self.url = url
         self.is_cloud = is_cloud
+        self.cloud_key = cloud_key
 
     def request_stop(self):
         # El hilo cierra la conexión al recibir el siguiente dato; cerrarla desde
@@ -618,7 +680,13 @@ class OllamaWorker(QObject):
     def _run_cloud(self, images):
         payload = {"prompt": self.prompt, "images": images, "options": OLLAMA_OPTIONS}
         self.status.emit(f"Conectando con el modelo '{self.model_name}' en la nube...")
-        response = requests.post(f"{self.url}/generar", json=payload, timeout=self.timeout)
+        key, secret = self.cloud_key
+        headers = {"Modal-Key": key, "Modal-Secret": secret}
+        response = requests.post(f"{self.url}/generar", json=payload, headers=headers, timeout=self.timeout)
+        if response.status_code in (401, 403):
+            raise ValueError(
+                "La nube ha rechazado la clave de acceso. Revísala en \"Clave de acceso a la nube\", debajo del modelo."
+            )
         response.raise_for_status()
         try:
             result = response.json()
@@ -799,7 +867,7 @@ class ModernApp(QMainWindow):
         self.statusBar().showMessage("Comprobando conexión con Ollama...")
         # Lo que se bloquea durante una generación; "Parar" sigue activo
         self._busy_widgets = [
-            self.minimax_clip_count, self.minimax_duration, self.minimax_clips_container, self.minimax_model, self.minimax_preview_list,
+            self.minimax_clip_count, self.minimax_duration, self.btn_cloud_key, self.minimax_clips_container, self.minimax_model, self.minimax_preview_list,
             self.btn_minimax_images, self.btn_minimax_clear, self.btn_minimax_generate,
             self.minimax_history_container,
             self.vision_model, self.vision_prompt, self.btn_vision_generate,
@@ -898,6 +966,14 @@ class ModernApp(QMainWindow):
         self.minimax_model = ArrowComboBox()
         self.minimax_model.addItems(["agente-minimax", "agente-Minimax-med", "agente-minimax-lite", "agente-minimax-cloud"])
         left_layout.addWidget(self.minimax_model)
+
+        self.btn_cloud_key = QPushButton("Clave de acceso a la nube")
+        self.btn_cloud_key.clicked.connect(self.edit_cloud_key)
+        self.btn_cloud_key.setVisible(False)
+        self.minimax_model.currentTextChanged.connect(
+            lambda name: self.btn_cloud_key.setVisible(self._is_cloud_model(name))
+        )
+        left_layout.addWidget(self.btn_cloud_key)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -1281,6 +1357,7 @@ class ModernApp(QMainWindow):
             timeout=self._get_timeout_for_model(model_name),
             url=self._get_url_for_model(model_name),
             is_cloud=self._is_cloud_model(model_name),
+            cloud_key=load_cloud_key(),
         )
         worker.finished.connect(self._handle_background_result)
         worker.failed.connect(self._handle_background_error)
@@ -1524,12 +1601,33 @@ class ModernApp(QMainWindow):
             return []
         return [clip_input.toPlainText().strip() for _, clip_input in self.minimax_clip_fields[:count]]
 
+    def edit_cloud_key(self):
+        """Devuelve True si se ha guardado una clave."""
+        dialog = CloudKeyDialog(*load_cloud_key(), parent=self)
+        if dialog.exec() != QDialog.Accepted:
+            return False
+        key, secret = dialog.values()
+        save_json(get_cloud_key_path(), {"key": key, "secret": secret})
+        if load_cloud_key() != (key, secret):
+            QMessageBox.warning(
+                self,
+                "Clave no aplicada",
+                "No se pudo guardar la clave, o las variables MODAL_PROXY_KEY y MODAL_PROXY_SECRET tienen prioridad.",
+            )
+            return False
+        self.statusBar().showMessage("Clave de acceso a la nube guardada.")
+        return True
+
     def generate_minimax_prompt(self):
         general_text = self.minimax_input.toPlainText().strip()
         clips = self._get_clip_texts()
         if not general_text and not any(clips) and not self.selected_minimax_images:
             QMessageBox.warning(self, "Falta contenido", "Añade texto o al menos una imagen antes de generar el prompt.")
             return
+
+        if self._is_cloud_model(self.minimax_model.currentText()) and not all(load_cloud_key()):
+            if not self.edit_cloud_key():
+                return
 
         self.minimax_log.clear()
         prompt = build_minimax_prompt(general_text, clips, self.minimax_duration.currentData())

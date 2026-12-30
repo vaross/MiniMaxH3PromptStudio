@@ -61,6 +61,26 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
    .\run_app.bat
    ```
 
+## Modelo en la nube (Modal)
+
+`agente-minimax-cloud` usa el servicio de `app.py`, que exige un Proxy Token de Modal:
+
+1. Crea el token y guarda el ID (`wk-...`) y el secreto (`ws-...`):
+
+   ```powershell
+   modal workspace proxy-tokens create --name minimax-prompt-studio
+   ```
+
+2. Despliega el servicio:
+
+   ```powershell
+   modal deploy app.py
+   ```
+
+3. En la aplicación, elige `agente-minimax-cloud` e introduce la clave en "Clave de acceso a la nube".
+
+La clave se guarda en `%APPDATA%\MiniMaxPromptStudio\cloud_key.json`. También se puede indicar con las variables de entorno `MODAL_PROXY_KEY` y `MODAL_PROXY_SECRET`.
+
 ## Ejecutable Windows
 
 También puedes generar el archivo `.exe` con icono personalizado con este comando:

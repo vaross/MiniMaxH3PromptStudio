@@ -489,6 +489,7 @@ async def generar_prompt(request: Request):
 
 # 5. Conectamos FastAPI con Modal
 @app.function(image=image)
-@modal.asgi_app()
+# Modal rechaza con 401 las peticiones sin un Proxy Token válido (cabeceras Modal-Key y Modal-Secret)
+@modal.asgi_app(requires_proxy_auth=True)
 def fastapi_app():
     return web_app
