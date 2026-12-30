@@ -44,6 +44,8 @@ OLLAMA_URL_CLOUD = os.getenv("MODAL_OLLAMA_URL", "https://vilchesdiaz-alvaro--ag
 OLLAMA_TIMEOUT_NORMAL = 600  # 10 minutos
 OLLAMA_TIMEOUT_HEAVY = 1800  # 30 minutos
 HISTORY_MAX_ENTRIES = 200
+MAX_CLIPS = 10
+CLIP_DURATIONS = range(5, 16)  # segundos
 # num_predict -1 = sin límite de tokens de salida, evita que Ollama corte respuestas largas
 OLLAMA_OPTIONS = {"num_predict": -1, "num_ctx": 32768}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
@@ -113,6 +115,40 @@ def _load_thumbnail(path, _mtime_ns, size):
 def local_files_from_event(event):
     paths = (url.toLocalFile() for url in event.mimeData().urls())
     return [path for path in paths if path and os.path.isfile(path)]
+
+
+def build_minimax_prompt(general_text, clips, duration):
+    """Compone la petición al agente. `clips` vacío = un solo clip descrito en general_text."""
+    duration_text = f"{duration} seconds" if duration else ""
+    if not clips:
+        return (
+            "Act as an expert prompt engineer for MiniMax H3. "
+            "Generate a final prompt in English only, with high quality, clarity, completeness, and production-ready structure. "
+            "Combine all information from the provided text and images. "
+            "Include context, objective, tone, constraints, output format, and relevant visual details. "
+            "Return only the final prompt in English, without explanations, notes, or extra commentary.\n\n"
+            + (f"Video duration: {duration_text}\n\n" if duration_text else "")
+            + f"User text:\n{general_text or 'No text was provided.'}"
+        )
+
+    count = len(clips)
+    sections = "\n\n".join(
+        f"Clip {number}:\n{text or 'No specific text. Develop it as a logical continuation of the overall idea.'}"
+        for number, text in enumerate(clips, start=1)
+    )
+    return (
+        "Act as an expert prompt engineer for MiniMax H3. "
+        f"Generate exactly {count} complete, distinct and sequential prompts in English only, one per clip and in order, "
+        "with high quality, clarity, completeness, and production-ready structure. "
+        "Label them '--- Prompt 1 ---', '--- Prompt 2 ---' and so on. "
+        "From the second prompt onwards, begin the integrated multimodal description with "
+        "\"Continue seamlessly from the previous clip\". "
+        "Each prompt must follow the text of its own clip; the general context and the images apply to all of them. "
+        "Keep characters, clothing, environment and lighting consistent across all prompts. "
+        "Return only the labelled prompts, without explanations, notes, or extra commentary.\n\n"
+        + (f"Duration of each clip: {duration_text}\n\n" if duration_text else "")
+        + f"General context:\n{general_text or 'No general context was provided.'}\n\n{sections}"
+    )
 
 
 def format_timestamp_european(ts_iso):
@@ -187,6 +223,12 @@ QLabel#section-title {
     color: #0F172A;
     font-size: 14px;
     font-weight: 700;
+}
+
+QLabel#field-label {
+    color: #475569;
+    font-size: 12px;
+    font-weight: 600;
 }
 
 QLabel#preview-empty {
@@ -273,7 +315,7 @@ QComboBox QAbstractItemView {
     selection-color: #0F172A;
 }
 
-QSplitter::handle, QWidget#history-container {
+QSplitter::handle, QWidget#history-container, QWidget#clips-container {
     background: transparent;
 }
 
@@ -490,6 +532,17 @@ class ReorderableImageList(FileDropList):
         self.setMaximumHeight(320)
         self.setFrameShape(QFrame.NoFrame)
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.count() == 0:
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor("#64748B"))
+            painter.drawText(
+                self.viewport().rect().adjusted(16, 16, -16, -16),
+                Qt.AlignCenter | Qt.TextWordWrap,
+                "Arrastra imágenes aquí o usa \"Cargar imágenes\"",
+            )
+
 
 class OllamaWorker(QObject):
     finished = Signal(str)
@@ -666,11 +719,15 @@ class HistoryEntryWidget(QFrame):
         timestamp_label.setObjectName("history-timestamp")
         text_col.addWidget(timestamp_label)
 
-        preview = entry.get("input", "").strip().replace("\n", " ")
+        clips = entry.get("clips") or []
+        preview = entry.get("input", "").strip() or next((text for text in clips if text), "")
+        preview = preview.replace("\n", " ")
         if len(preview) > 60:
             preview = preview[:60] + "…"
         if not preview:
             preview = "(sin texto de entrada)"
+        if clips:
+            preview += f"  [{len(clips)} clips]"
         image_count = len(entry.get("images", []))
         if image_count:
             preview += f"  [{image_count} img]"
@@ -742,7 +799,7 @@ class ModernApp(QMainWindow):
         self.statusBar().showMessage("Comprobando conexión con Ollama...")
         # Lo que se bloquea durante una generación; "Parar" sigue activo
         self._busy_widgets = [
-            self.minimax_input, self.minimax_model, self.minimax_preview_list,
+            self.minimax_clip_count, self.minimax_duration, self.minimax_clips_container, self.minimax_model, self.minimax_preview_list,
             self.btn_minimax_images, self.btn_minimax_clear, self.btn_minimax_generate,
             self.minimax_history_container,
             self.vision_model, self.vision_prompt, self.btn_vision_generate,
@@ -776,10 +833,59 @@ class ModernApp(QMainWindow):
         label.setObjectName("section-title")
         left_layout.addWidget(label)
 
+        self.minimax_clip_count = ArrowComboBox()
+        for number in range(1, MAX_CLIPS + 1):
+            self.minimax_clip_count.addItem("1 clip" if number == 1 else f"{number} clips", number)
+        self.minimax_duration = ArrowComboBox()
+        self.minimax_duration.addItem("Automática", 0)
+        for seconds in CLIP_DURATIONS:
+            self.minimax_duration.addItem(f"{seconds} s", seconds)
+
+        clip_row = QHBoxLayout()
+        clip_row.setSpacing(8)
+        for text, combo in (("Número de clips", self.minimax_clip_count), ("Duración por clip", self.minimax_duration)):
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            field_label = QLabel(text)
+            field_label.setObjectName("field-label")
+            column.addWidget(field_label)
+            column.addWidget(combo)
+            clip_row.addLayout(column, 1)
+        left_layout.addLayout(clip_row)
+
+        self.minimax_clips_container = QWidget()
+        self.minimax_clips_container.setObjectName("clips-container")
+        clips_layout = QVBoxLayout(self.minimax_clips_container)
+        clips_layout.setContentsMargins(0, 0, 0, 0)
+        clips_layout.setSpacing(6)
+
+        self.minimax_general_label = QLabel("Contexto general (opcional)")
+        self.minimax_general_label.setObjectName("field-label")
+        clips_layout.addWidget(self.minimax_general_label)
         self.minimax_input = QPlainTextEdit()
-        self.minimax_input.setPlaceholderText("Describe el objetivo, contexto, tono y restricciones del prompt...")
-        self.minimax_input.setMinimumHeight(220)
-        left_layout.addWidget(self.minimax_input, 1)
+        clips_layout.addWidget(self.minimax_input, 1)
+
+        # Se crean una vez y se muestran u ocultan, para no perder texto al bajar el número
+        self.minimax_clip_fields = []
+        for number in range(1, MAX_CLIPS + 1):
+            clip_label = QLabel(f"Clip {number}")
+            clip_label.setObjectName("field-label")
+            clip_input = QPlainTextEdit()
+            clip_input.setPlaceholderText(f"Qué ocurre en el clip {number}...")
+            clip_input.setMinimumHeight(90)
+            clip_input.setTabChangesFocus(True)
+            clips_layout.addWidget(clip_label)
+            clips_layout.addWidget(clip_input, 1)
+            self.minimax_clip_fields.append((clip_label, clip_input))
+
+        self.minimax_clips_scroll = QScrollArea()
+        self.minimax_clips_scroll.setWidgetResizable(True)
+        self.minimax_clips_scroll.setFrameShape(QFrame.NoFrame)
+        self.minimax_clips_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.minimax_clips_scroll.setWidget(self.minimax_clips_container)
+        left_layout.addWidget(self.minimax_clips_scroll, 1)
+        self.minimax_clip_count.currentIndexChanged.connect(self._update_clip_fields)
+        self._update_clip_fields()
 
         model_row = QHBoxLayout()
         model_row.setSpacing(12)
@@ -825,7 +931,7 @@ class ModernApp(QMainWindow):
         self.minimax_log = QPlainTextEdit()
         self.minimax_log.setReadOnly(True)
         self.minimax_log.setPlaceholderText("Aquí verás el progreso de la generación...")
-        self.minimax_log.setMaximumHeight(160)
+        self.minimax_log.setMaximumHeight(90)
         self.minimax_log.setStyleSheet("QPlainTextEdit { font-family: Consolas, monospace; font-size: 11px; }")
         left_layout.addWidget(self.minimax_log)
 
@@ -843,7 +949,6 @@ class ModernApp(QMainWindow):
         preview_panel.filesDropped.connect(self.add_minimax_images)
         preview_panel.orderChanged.connect(self._sync_minimax_image_order)
         self.minimax_preview_list = preview_panel
-        self._render_minimax_preview_empty()
         right_layout.addWidget(preview_panel, 0)
 
         output_title = QLabel("Prompt generado")
@@ -1010,24 +1115,8 @@ class ModernApp(QMainWindow):
         outer.addWidget(right_card, 1)
         return container
 
-    def _render_minimax_preview_empty(self):
-        self.minimax_preview_list.clear()
-        item = QListWidgetItem()
-        item.setFlags(Qt.NoItemFlags)
-        empty = QLabel("Arrastra imágenes aquí o usa \"Cargar imágenes\"")
-        empty.setObjectName("preview-empty")
-        empty.setAlignment(Qt.AlignCenter)
-        empty.setWordWrap(True)
-        item.setSizeHint(empty.sizeHint())
-        self.minimax_preview_list.addItem(item)
-        self.minimax_preview_list.setItemWidget(item, empty)
-
     def _render_minimax_preview(self):
         self.minimax_preview_list.clear()
-
-        if not self.selected_minimax_images:
-            self._render_minimax_preview_empty()
-            return
 
         self._fill_gallery(self.minimax_preview_list, self.selected_minimax_images, self.remove_minimax_image)
 
@@ -1283,6 +1372,8 @@ class ModernApp(QMainWindow):
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             "model": self.minimax_model.currentText(),
             "input": self.minimax_input.toPlainText(),
+            "clips": self._get_clip_texts(),
+            "duration": self.minimax_duration.currentData(),
             "output": output_text,
             "images": self._archive_history_images(entry_id, self.selected_minimax_images),
             "favorite": False,
@@ -1396,34 +1487,52 @@ class ModernApp(QMainWindow):
         entry = next((e for e in self.minimax_history if e.get("id") == entry_id), None)
         if not entry:
             return
+        clips = (entry.get("clips") or [])[:MAX_CLIPS]
         self.minimax_input.setPlainText(entry.get("input", ""))
+        for index, (_, clip_input) in enumerate(self.minimax_clip_fields):
+            clip_input.setPlainText(clips[index] if index < len(clips) else "")
+        self.minimax_clip_count.setCurrentIndex(max(len(clips), 1) - 1)
+        self.minimax_duration.setCurrentIndex(max(self.minimax_duration.findData(entry.get("duration", 0)), 0))
         self.minimax_output.setPlainText(entry.get("output", ""))
         restored_images = [p for p in entry.get("images", []) if os.path.exists(p)]
         self.selected_minimax_images = restored_images
+        self._render_minimax_preview()
         if restored_images:
-            self._render_minimax_preview()
             self.statusBar().showMessage(f"Prompt del historial cargado con {len(restored_images)} imagen(es).")
         else:
-            self._render_minimax_preview_empty()
             self.statusBar().showMessage("Prompt del historial cargado (sin imágenes).")
 
+    def _update_clip_fields(self):
+        count = self.minimax_clip_count.currentData()
+        multiple = count > 1
+        self.minimax_general_label.setVisible(multiple)
+        self.minimax_input.setMinimumHeight(90 if multiple else 160)
+        self.minimax_input.setPlaceholderText(
+            "Personajes, ambiente, estilo y tono comunes a todos los clips..."
+            if multiple
+            else "Describe el objetivo, contexto, tono y restricciones del prompt..."
+        )
+        for number, (clip_label, clip_input) in enumerate(self.minimax_clip_fields, start=1):
+            visible = multiple and number <= count
+            clip_label.setVisible(visible)
+            clip_input.setVisible(visible)
+
+    def _get_clip_texts(self):
+        """Textos de los clips visibles; lista vacía si solo hay uno."""
+        count = self.minimax_clip_count.currentData()
+        if count == 1:
+            return []
+        return [clip_input.toPlainText().strip() for _, clip_input in self.minimax_clip_fields[:count]]
+
     def generate_minimax_prompt(self):
-        text_input = self.minimax_input.toPlainText().strip()
-        if not text_input and not self.selected_minimax_images:
+        general_text = self.minimax_input.toPlainText().strip()
+        clips = self._get_clip_texts()
+        if not general_text and not any(clips) and not self.selected_minimax_images:
             QMessageBox.warning(self, "Falta contenido", "Añade texto o al menos una imagen antes de generar el prompt.")
             return
 
         self.minimax_log.clear()
-
-        prompt = (
-            "Act as an expert prompt engineer for MiniMax H3. "
-            "Generate a final prompt in English only, with high quality, clarity, completeness, and production-ready structure. "
-            "Combine all information from the provided text and images. "
-            "Include context, objective, tone, constraints, output format, and relevant visual details. "
-            "Return only the final prompt in English, without explanations, notes, or extra commentary.\n\n"
-            f"User text:\n{text_input or 'No text was provided.'}"
-        )
-
+        prompt = build_minimax_prompt(general_text, clips, self.minimax_duration.currentData())
         self._start_background_task(self.minimax_model.currentText(), prompt, self.selected_minimax_images, "minimax")
 
     def copy_minimax_output(self):
