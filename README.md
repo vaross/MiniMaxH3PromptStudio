@@ -6,7 +6,8 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
 
 - Pestaña "MiniMax H3":
   - Entrada de texto libre.
-  - Número de clips (de 1 a 10), con un cuadro de texto por clip, y duración por clip.
+  - Número de clips (de 1 a 10), con un cuadro de texto y una duración para cada uno.
+  - Nivel de creatividad: fiel al texto, equilibrada, creativa o muy creativa.
   - Carga de varias imágenes mediante explorador o arrastrando archivos a la zona de carga.
   - Eliminación individual o global de imágenes cargadas.
   - Elección del modelo `agente-minimax`, `agente-Minimax-med` o `agente-minimax-lite`.

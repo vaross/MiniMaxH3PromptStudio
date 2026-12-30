@@ -441,7 +441,7 @@ class AgenteOllama:
         if options:
             generation_options.update({
                 key: value for key, value in options.items()
-                if key in {"num_predict", "num_ctx"}
+                if key in {"num_predict", "num_ctx", "temperature"}
             })
         respuesta = requests.post("http://localhost:11434/api/chat", json={
             "model": "minimax-agent",

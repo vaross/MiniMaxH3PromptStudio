@@ -49,6 +49,33 @@ OLLAMA_TIMEOUT_HEAVY = 1800  # 30 minutos
 HISTORY_MAX_ENTRIES = 200
 MAX_CLIPS = 10
 CLIP_DURATIONS = range(5, 16)  # segundos
+
+# id: (etiqueta, descripción, temperatura, instrucción). "equilibrada" deja los valores del modelo.
+DEFAULT_CREATIVITY = "equilibrada"
+CREATIVITY_LEVELS = {
+    "fiel": (
+        "Fiel al texto",
+        "Se ciñe a lo que escribes y no inventa elementos.",
+        0.3,
+        "Stay strictly faithful to the user's text and images. Do not invent characters, actions, objects, dialogue "
+        "or plot events; only add the minimum technical detail the format requires.",
+    ),
+    "equilibrada": ("Equilibrada", "Completa los detalles que falten sin cambiar tu idea.", None, ""),
+    "creativa": (
+        "Creativa",
+        "Aporta ideas propias de cámara, ambiente y acción.",
+        1.0,
+        "Be creative: keep the user's core idea, and enrich it with original details, expressive camera work, "
+        "atmosphere and secondary actions.",
+    ),
+    "muy_creativa": (
+        "Muy creativa",
+        "Usa tu idea como punto de partida y se toma libertades.",
+        1.2,
+        "Be highly creative: treat the user's text as a starting point and take bold, surprising decisions about "
+        "staging, visual style, camera and story beats, while keeping the main subject and intent recognizable.",
+    ),
+}
 # num_predict -1 = sin límite de tokens de salida, evita que Ollama corte respuestas largas
 OLLAMA_OPTIONS = {"num_predict": -1, "num_ctx": 32768}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
@@ -137,9 +164,18 @@ def local_files_from_event(event):
     return [path for path in paths if path and os.path.isfile(path)]
 
 
-def build_minimax_prompt(general_text, clips, duration):
-    """Compone la petición al agente. `clips` vacío = un solo clip descrito en general_text."""
-    duration_text = f"{duration} seconds" if duration else ""
+def build_minimax_prompt(general_text, clips, duration, creativity=DEFAULT_CREATIVITY):
+    """Compone la petición al agente.
+
+    `clips` es una lista de (texto, segundos); vacía = un solo clip descrito en general_text
+    con la duración `duration`. Una duración 0 deja que decida el modelo.
+    """
+    instruction = CREATIVITY_LEVELS[creativity][3]
+    if instruction:
+        instruction = (
+            f"Creative freedom: {instruction} "
+            "Always preserve exactly any dialogue or on-screen text the user provides.\n\n"
+        )
     if not clips:
         return (
             "Act as an expert prompt engineer for MiniMax H3. "
@@ -147,26 +183,28 @@ def build_minimax_prompt(general_text, clips, duration):
             "Combine all information from the provided text and images. "
             "Include context, objective, tone, constraints, output format, and relevant visual details. "
             "Return only the final prompt in English, without explanations, notes, or extra commentary.\n\n"
-            + (f"Video duration: {duration_text}\n\n" if duration_text else "")
+            + instruction
+            + (f"Video duration: {duration} seconds\n\n" if duration else "")
             + f"User text:\n{general_text or 'No text was provided.'}"
         )
 
-    count = len(clips)
     sections = "\n\n".join(
-        f"Clip {number}:\n{text or 'No specific text. Develop it as a logical continuation of the overall idea.'}"
-        for number, text in enumerate(clips, start=1)
+        f"Clip {number}{f' (duration: {seconds} seconds)' if seconds else ''}:\n"
+        f"{text or 'No specific text. Develop it as a logical continuation of the overall idea.'}"
+        for number, (text, seconds) in enumerate(clips, start=1)
     )
     return (
         "Act as an expert prompt engineer for MiniMax H3. "
-        f"Generate exactly {count} complete, distinct and sequential prompts in English only, one per clip and in order, "
+        f"Generate exactly {len(clips)} complete, distinct and sequential prompts in English only, one per clip and in order, "
         "with high quality, clarity, completeness, and production-ready structure. "
         "Label them '--- Prompt 1 ---', '--- Prompt 2 ---' and so on. "
         "From the second prompt onwards, begin the integrated multimodal description with "
         "\"Continue seamlessly from the previous clip\". "
         "Each prompt must follow the text of its own clip; the general context and the images apply to all of them. "
+        "Clips may have different durations: fit the shots and timestamps of each prompt to the duration of its own clip. "
         "Keep characters, clothing, environment and lighting consistent across all prompts. "
         "Return only the labelled prompts, without explanations, notes, or extra commentary.\n\n"
-        + (f"Duration of each clip: {duration_text}\n\n" if duration_text else "")
+        + instruction
         + f"General context:\n{general_text or 'No general context was provided.'}\n\n{sections}"
     )
 
@@ -314,6 +352,13 @@ QComboBox {
     padding-right: 30px;
 }
 
+QComboBox#compact-combo {
+    min-height: 16px;
+    padding: 3px 28px 3px 8px;
+    border-radius: 8px;
+    font-size: 12px;
+}
+
 QComboBox:hover, QComboBox:focus, QPlainTextEdit:focus {
     border: 1px solid #8AB4FF;
 }
@@ -416,6 +461,41 @@ class ArrowComboBox(QComboBox):
         painter.setPen(QPen(QColor("#4F46E5" if self.isEnabled() else "#94A3B8"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         x, y = self.width() - 18, self.height() // 2 + 2
         painter.drawPolyline([QPoint(x - 4, y - 4), QPoint(x, y), QPoint(x + 4, y - 4)])
+
+
+class ClipField(QWidget):
+    """Cuadro de texto con su título y su propia duración."""
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        header = QHBoxLayout()
+        self.title = QLabel(title)
+        self.title.setObjectName("field-label")
+        self.duration = ArrowComboBox()
+        self.duration.setObjectName("compact-combo")
+        self.duration.setToolTip("Duración del clip")
+        self.duration.addItem("Duración auto", 0)
+        for seconds in CLIP_DURATIONS:
+            self.duration.addItem(f"{seconds} s", seconds)
+        header.addWidget(self.title, 1)
+        header.addWidget(self.duration)
+        layout.addLayout(header)
+
+        self.text = QPlainTextEdit()
+        self.text.setTabChangesFocus(True)
+        self.text.setMinimumHeight(90)
+        layout.addWidget(self.text, 1)
+
+    def value(self):
+        return self.text.toPlainText().strip(), self.duration.currentData()
+
+    def set_value(self, text, seconds):
+        self.text.setPlainText(text)
+        self.duration.setCurrentIndex(max(self.duration.findData(seconds), 0))
 
 
 class CloudKeyDialog(QDialog):
@@ -611,7 +691,7 @@ class OllamaWorker(QObject):
     chunk = Signal(str)
     status = Signal(str)
 
-    def __init__(self, model_name, prompt, image_paths, timeout, url, is_cloud, cloud_key=("", "")):
+    def __init__(self, model_name, prompt, image_paths, timeout, url, is_cloud, cloud_key=("", ""), temperature=None):
         super().__init__()
         self.stop_requested = False
         self.model_name = model_name
@@ -621,6 +701,9 @@ class OllamaWorker(QObject):
         self.url = url
         self.is_cloud = is_cloud
         self.cloud_key = cloud_key
+        self.options = dict(OLLAMA_OPTIONS)
+        if temperature is not None:
+            self.options["temperature"] = temperature
 
     def request_stop(self):
         # El hilo cierra la conexión al recibir el siguiente dato; cerrarla desde
@@ -649,7 +732,7 @@ class OllamaWorker(QObject):
             "model": self.model_name,
             "messages": [{"role": "user", "content": self.prompt, "images": images}],
             "stream": True,
-            "options": OLLAMA_OPTIONS,
+            "options": self.options,
         }
         self.status.emit(f"Conectando con el modelo '{self.model_name}'...")
         parts = []
@@ -678,7 +761,7 @@ class OllamaWorker(QObject):
         return "".join(parts)
 
     def _run_cloud(self, images):
-        payload = {"prompt": self.prompt, "images": images, "options": OLLAMA_OPTIONS}
+        payload = {"prompt": self.prompt, "images": images, "options": self.options}
         self.status.emit(f"Conectando con el modelo '{self.model_name}' en la nube...")
         key, secret = self.cloud_key
         headers = {"Modal-Key": key, "Modal-Secret": secret}
@@ -867,7 +950,7 @@ class ModernApp(QMainWindow):
         self.statusBar().showMessage("Comprobando conexión con Ollama...")
         # Lo que se bloquea durante una generación; "Parar" sigue activo
         self._busy_widgets = [
-            self.minimax_clip_count, self.minimax_duration, self.btn_cloud_key, self.minimax_clips_container, self.minimax_model, self.minimax_preview_list,
+            self.minimax_clip_count, self.minimax_creativity, self.btn_cloud_key, self.minimax_clips_container, self.minimax_model, self.minimax_preview_list,
             self.btn_minimax_images, self.btn_minimax_clear, self.btn_minimax_generate,
             self.minimax_history_container,
             self.vision_model, self.vision_prompt, self.btn_vision_generate,
@@ -904,14 +987,16 @@ class ModernApp(QMainWindow):
         self.minimax_clip_count = ArrowComboBox()
         for number in range(1, MAX_CLIPS + 1):
             self.minimax_clip_count.addItem("1 clip" if number == 1 else f"{number} clips", number)
-        self.minimax_duration = ArrowComboBox()
-        self.minimax_duration.addItem("Automática", 0)
-        for seconds in CLIP_DURATIONS:
-            self.minimax_duration.addItem(f"{seconds} s", seconds)
+        self.minimax_creativity = ArrowComboBox()
+        for level, (label_text, description, _, _) in CREATIVITY_LEVELS.items():
+            self.minimax_creativity.addItem(label_text, level)
+            self.minimax_creativity.setItemData(self.minimax_creativity.count() - 1, description, Qt.ToolTipRole)
+        self.minimax_creativity.currentIndexChanged.connect(self._update_creativity_tooltip)
+        self.minimax_creativity.setCurrentIndex(self.minimax_creativity.findData(DEFAULT_CREATIVITY))
 
         clip_row = QHBoxLayout()
         clip_row.setSpacing(8)
-        for text, combo in (("Número de clips", self.minimax_clip_count), ("Duración por clip", self.minimax_duration)):
+        for text, combo in (("Número de clips", self.minimax_clip_count), ("Creatividad", self.minimax_creativity)):
             column = QVBoxLayout()
             column.setSpacing(4)
             field_label = QLabel(text)
@@ -927,24 +1012,17 @@ class ModernApp(QMainWindow):
         clips_layout.setContentsMargins(0, 0, 0, 0)
         clips_layout.setSpacing(6)
 
-        self.minimax_general_label = QLabel("Contexto general (opcional)")
-        self.minimax_general_label.setObjectName("field-label")
-        clips_layout.addWidget(self.minimax_general_label)
-        self.minimax_input = QPlainTextEdit()
-        clips_layout.addWidget(self.minimax_input, 1)
+        self.minimax_general_field = ClipField("Descripción")
+        self.minimax_input = self.minimax_general_field.text
+        clips_layout.addWidget(self.minimax_general_field, 1)
 
         # Se crean una vez y se muestran u ocultan, para no perder texto al bajar el número
         self.minimax_clip_fields = []
         for number in range(1, MAX_CLIPS + 1):
-            clip_label = QLabel(f"Clip {number}")
-            clip_label.setObjectName("field-label")
-            clip_input = QPlainTextEdit()
-            clip_input.setPlaceholderText(f"Qué ocurre en el clip {number}...")
-            clip_input.setMinimumHeight(90)
-            clip_input.setTabChangesFocus(True)
-            clips_layout.addWidget(clip_label)
-            clips_layout.addWidget(clip_input, 1)
-            self.minimax_clip_fields.append((clip_label, clip_input))
+            field = ClipField(f"Clip {number}")
+            field.text.setPlaceholderText(f"Qué ocurre en el clip {number}...")
+            clips_layout.addWidget(field, 1)
+            self.minimax_clip_fields.append(field)
 
         self.minimax_clips_scroll = QScrollArea()
         self.minimax_clips_scroll.setWidgetResizable(True)
@@ -1347,7 +1425,7 @@ class ModernApp(QMainWindow):
     def _is_cloud_model(self, model_name):
         return model_name == "agente-minimax-cloud"
 
-    def _start_background_task(self, model_name, prompt, image_paths, target_key):
+    def _start_background_task(self, model_name, prompt, image_paths, target_key, temperature=None):
         if self._active_task:
             return
         worker = OllamaWorker(
@@ -1358,6 +1436,7 @@ class ModernApp(QMainWindow):
             url=self._get_url_for_model(model_name),
             is_cloud=self._is_cloud_model(model_name),
             cloud_key=load_cloud_key(),
+            temperature=temperature,
         )
         worker.finished.connect(self._handle_background_result)
         worker.failed.connect(self._handle_background_error)
@@ -1444,13 +1523,16 @@ class ModernApp(QMainWindow):
 
     def _save_minimax_history_entry(self, output_text):
         entry_id = str(uuid.uuid4())
+        clips = self._get_clips()
         entry = {
             "id": entry_id,
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             "model": self.minimax_model.currentText(),
             "input": self.minimax_input.toPlainText(),
-            "clips": self._get_clip_texts(),
-            "duration": self.minimax_duration.currentData(),
+            "clips": [text for text, _ in clips],
+            "clip_durations": [seconds for _, seconds in clips],
+            "duration": self.minimax_general_field.duration.currentData(),
+            "creativity": self.minimax_creativity.currentData(),
             "output": output_text,
             "images": self._archive_history_images(entry_id, self.selected_minimax_images),
             "favorite": False,
@@ -1565,11 +1647,20 @@ class ModernApp(QMainWindow):
         if not entry:
             return
         clips = (entry.get("clips") or [])[:MAX_CLIPS]
-        self.minimax_input.setPlainText(entry.get("input", ""))
-        for index, (_, clip_input) in enumerate(self.minimax_clip_fields):
-            clip_input.setPlainText(clips[index] if index < len(clips) else "")
+        duration = entry.get("duration", 0)
+        # Las primeras entradas con clips guardaban una sola duración para todos
+        durations = entry.get("clip_durations") or [duration] * len(clips)
+        self.minimax_general_field.set_value(entry.get("input", ""), duration)
+        for index, field in enumerate(self.minimax_clip_fields):
+            if index < len(clips):
+                field.set_value(clips[index], durations[index] if index < len(durations) else 0)
+            else:
+                field.set_value("", 0)
         self.minimax_clip_count.setCurrentIndex(max(len(clips), 1) - 1)
-        self.minimax_duration.setCurrentIndex(max(self.minimax_duration.findData(entry.get("duration", 0)), 0))
+        creativity_index = self.minimax_creativity.findData(entry.get("creativity", DEFAULT_CREATIVITY))
+        if creativity_index < 0:
+            creativity_index = self.minimax_creativity.findData(DEFAULT_CREATIVITY)
+        self.minimax_creativity.setCurrentIndex(creativity_index)
         self.minimax_output.setPlainText(entry.get("output", ""))
         restored_images = [p for p in entry.get("images", []) if os.path.exists(p)]
         self.selected_minimax_images = restored_images
@@ -1582,24 +1673,25 @@ class ModernApp(QMainWindow):
     def _update_clip_fields(self):
         count = self.minimax_clip_count.currentData()
         multiple = count > 1
-        self.minimax_general_label.setVisible(multiple)
-        self.minimax_input.setMinimumHeight(90 if multiple else 160)
+        self.minimax_general_field.title.setText("Contexto general (opcional)" if multiple else "Descripción")
+        self.minimax_general_field.duration.setVisible(not multiple)
         self.minimax_input.setPlaceholderText(
             "Personajes, ambiente, estilo y tono comunes a todos los clips..."
             if multiple
             else "Describe el objetivo, contexto, tono y restricciones del prompt..."
         )
-        for number, (clip_label, clip_input) in enumerate(self.minimax_clip_fields, start=1):
-            visible = multiple and number <= count
-            clip_label.setVisible(visible)
-            clip_input.setVisible(visible)
+        for number, field in enumerate(self.minimax_clip_fields, start=1):
+            field.setVisible(multiple and number <= count)
 
-    def _get_clip_texts(self):
-        """Textos de los clips visibles; lista vacía si solo hay uno."""
+    def _update_creativity_tooltip(self):
+        self.minimax_creativity.setToolTip(self.minimax_creativity.currentData(Qt.ToolTipRole))
+
+    def _get_clips(self):
+        """(texto, segundos) de los clips visibles; lista vacía si solo hay uno."""
         count = self.minimax_clip_count.currentData()
         if count == 1:
             return []
-        return [clip_input.toPlainText().strip() for _, clip_input in self.minimax_clip_fields[:count]]
+        return [field.value() for field in self.minimax_clip_fields[:count]]
 
     def edit_cloud_key(self):
         """Devuelve True si se ha guardado una clave."""
@@ -1620,8 +1712,8 @@ class ModernApp(QMainWindow):
 
     def generate_minimax_prompt(self):
         general_text = self.minimax_input.toPlainText().strip()
-        clips = self._get_clip_texts()
-        if not general_text and not any(clips) and not self.selected_minimax_images:
+        clips = self._get_clips()
+        if not general_text and not any(text for text, _ in clips) and not self.selected_minimax_images:
             QMessageBox.warning(self, "Falta contenido", "Añade texto o al menos una imagen antes de generar el prompt.")
             return
 
@@ -1630,8 +1722,16 @@ class ModernApp(QMainWindow):
                 return
 
         self.minimax_log.clear()
-        prompt = build_minimax_prompt(general_text, clips, self.minimax_duration.currentData())
-        self._start_background_task(self.minimax_model.currentText(), prompt, self.selected_minimax_images, "minimax")
+        creativity = self.minimax_creativity.currentData()
+        duration = self.minimax_general_field.duration.currentData()
+        prompt = build_minimax_prompt(general_text, clips, duration, creativity)
+        self._start_background_task(
+            self.minimax_model.currentText(),
+            prompt,
+            self.selected_minimax_images,
+            "minimax",
+            temperature=CREATIVITY_LEVELS[creativity][2],
+        )
 
     def copy_minimax_output(self):
         text = self.minimax_output.toPlainText().strip()
