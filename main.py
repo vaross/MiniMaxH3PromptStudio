@@ -787,16 +787,26 @@ class OllamaWorker(QObject):
             raise ValueError("La respuesta de Ollama no tiene el formato esperado.")
         return "".join(parts)
 
+    @staticmethod
+    def _check_cloud_access(response):
+        if response.status_code in (401, 403):
+            raise ValueError(
+                "La nube ha rechazado la clave de acceso. Revísala en \"Clave de acceso a la nube\", debajo del modelo, "
+                "y comprueba en Modal que está autorizada para el entorno \"main\"."
+            )
+
     def _run_cloud(self, images):
         payload = {"prompt": self.prompt, "images": images, "options": self.options}
         self.status.emit(f"Conectando con el modelo '{self.model_name}' en la nube...")
         key, secret = self.cloud_key
         headers = {"Modal-Key": key, "Modal-Secret": secret}
+        # Con la clave rechazada, Modal corta los envíos grandes y solo se vería un error de conexión.
+        # Se comprueba antes con una petición sin imágenes, que no arranca la GPU.
+        self._check_cloud_access(requests.get(f"{self.url}/", headers=headers, timeout=120))
+        if self.stop_requested:
+            return ""
         response = requests.post(f"{self.url}/generar", json=payload, headers=headers, timeout=self.timeout)
-        if response.status_code in (401, 403):
-            raise ValueError(
-                "La nube ha rechazado la clave de acceso. Revísala en \"Clave de acceso a la nube\", debajo del modelo."
-            )
+        self._check_cloud_access(response)
         response.raise_for_status()
         try:
             result = response.json()

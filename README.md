@@ -71,6 +71,12 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
    modal workspace proxy-tokens create
    ```
 
+   Si `modal workspace proxy-tokens list` muestra la clave como `Scoped: True`, autorízala en el entorno del servicio:
+
+   ```powershell
+   modal workspace proxy-tokens allow <ID wk-...> main
+   ```
+
 2. Despliega el servicio:
 
    ```powershell
