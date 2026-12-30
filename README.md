@@ -68,7 +68,7 @@ Aplicación moderna de escritorio para Windows para trabajar con Ollama y modelo
 1. Crea el token y guarda el ID (`wk-...`) y el secreto (`ws-...`):
 
    ```powershell
-   modal workspace proxy-tokens create --name minimax-prompt-studio
+   modal workspace proxy-tokens create
    ```
 
 2. Despliega el servicio:
